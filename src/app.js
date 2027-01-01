@@ -91,7 +91,7 @@ function validateListingInput(body, partial = false) {
   return { value: out };
 }
 
-export function createApp() {
+export function createApp(store = { initial: null, save: async () => {} }) {
   const app = express();
 
   app.use(
@@ -105,11 +105,31 @@ export function createApp() {
   );
   app.use(express.json({ limit: "100kb" }));
 
-  // In-memory store until Postgres lands. No demo seeds: the board shows
-  // real gigs only, and an honest empty state until students post.
-  let listings = [];
-  let requests = [];
-  const handshakes = new Map(); // code -> { listingId, status, createdAt }
+  // Board state, restored from Postgres when available. No demo seeds:
+  // the board shows real gigs only, honest empty state until students post.
+  const revive = (items) => (items ?? []).map((l) => ({
+    ...l,
+    visitors: new Set(l.visitors ?? []),
+    completedBy: new Set(l.completedBy ?? []),
+  }));
+  let listings = revive(store.initial?.listings);
+  let requests = revive(store.initial?.requests);
+  const handshakes = new Map(Object.entries(store.initial?.handshakes ?? {}));
+
+  const snapshot = () => ({
+    listings: listings.map((l) => ({ ...l, visitors: [...l.visitors], completedBy: [...l.completedBy] })),
+    requests: requests.map((r) => ({ ...r, visitors: [...(r.visitors ?? [])], completedBy: undefined })),
+    handshakes: Object.fromEntries(handshakes),
+  });
+  // Write through after every successful mutation.
+  app.use((req, res, next) => {
+    if (req.method !== "GET") {
+      res.on("finish", () => {
+        if (res.statusCode < 400) store.save(snapshot());
+      });
+    }
+    next();
+  });
 
   const isAdmin = (req) => {
     const adminKey = process.env.ADMIN_KEY;
