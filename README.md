@@ -5,9 +5,9 @@ Students post services with naira prices; buyers browse and tap through
 to WhatsApp. Built for the HatchDev (Nithub) assignment: Dockerfile +
 Render deployment + CORS restricted to the frontend only.
 
-- Frontend repo: _link added at submission_
-- Frontend (Vercel): _link added at submission_
-- This API (Render): _link added at submission_
+- Frontend repo: https://github.com/natureloved/hustleboard-web
+- Frontend (Vercel): https://hustleboard-web.vercel.app
+- This API (Render): https://hustleboard-api-dijr.onrender.com
 
 ## Stack
 
@@ -34,10 +34,10 @@ Verify it yourself:
 
 ```bash
 # Allowed frontend origin: header present
-curl -i -H "Origin: https://YOUR-FRONTEND.vercel.app" https://YOUR-API.onrender.com/api/listings
+curl -i -H "Origin: https://hustleboard-web.vercel.app" https://hustleboard-api-dijr.onrender.com/api/listings
 
 # Any other origin: no Access-Control-Allow-Origin header
-curl -i -H "Origin: https://evil.example.com" https://YOUR-API.onrender.com/api/listings
+curl -i -H "Origin: https://evil.example.com" https://hustleboard-api-dijr.onrender.com/api/listings
 ```
 
 ## Privacy design
