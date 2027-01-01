@@ -40,7 +40,7 @@ const hash = (value) => createHash("sha256").update(String(value)).digest("hex")
 const newToken = () => randomBytes(24).toString("base64url");
 
 function publicListing(l) {
-  const { whatsapp, reports, reportDetails, manageTokenHash, visitors, ...rest } = l;
+  const { whatsapp, reports, reportDetails, manageTokenHash, visitors, completedBy, ...rest } = l;
   const reviews = l.reviews ?? [];
   return {
     ...rest,
@@ -156,6 +156,7 @@ export function createApp() {
       reports: 0,
       reportDetails: [],
       completedJobs: 0,
+      completedBy: new Set(),
       reviews: [],
       manageTokenHash: hash(manageToken),
       createdAt: new Date().toISOString(),
@@ -199,11 +200,22 @@ export function createApp() {
   app.post("/api/listings/:id/handshake", (req, res) => {
     const listing = listings.find((l) => l.id === req.params.id);
     if (!listing) return res.status(404).json({ error: "listing not found" });
+    const visitor = String(req.get("x-visitor-id") ?? "").slice(0, 80);
+    // One live code per buyer per gig: tapping Chat again returns the
+    // same code instead of minting a new one.
+    for (const [code, entry] of handshakes) {
+      if (entry.listingId === listing.id && entry.visitor === visitor && entry.status === "pending") {
+        return res.json({ code, status: entry.status });
+      }
+    }
     let code;
     do {
       code = String(Math.floor(1000 + Math.random() * 9000));
     } while (handshakes.has(code));
-    handshakes.set(code, { listingId: listing.id, status: "pending", createdAt: Date.now() });
+    handshakes.set(code, {
+      listingId: listing.id, visitor, status: "pending",
+      createdAt: Date.now(), expiresAt: Date.now() + 7 * 24 * 3600_000,
+    });
     return res.status(201).json({ code, status: "pending" });
   });
 
@@ -223,9 +235,18 @@ export function createApp() {
     if (entry.status !== "pending") {
       return res.status(400).json({ error: "that code was already used" });
     }
+    if (entry.expiresAt && entry.expiresAt < Date.now()) {
+      return res.status(400).json({ error: "that code expired, ask the buyer for a fresh one" });
+    }
     entry.status = "confirmed";
-    listing.completedJobs += 1;
-    return res.json({ confirmed: true, completedJobs: listing.completedJobs });
+    // One badge per buyer per seller: repeat jobs from the same buyer
+    // still confirm and can be reviewed, but do not inflate the badge.
+    const counted = !entry.visitor || !listing.completedBy.has(entry.visitor);
+    if (counted) {
+      listing.completedJobs += 1;
+      if (entry.visitor) listing.completedBy.add(entry.visitor);
+    }
+    return res.json({ confirmed: true, counted, completedJobs: listing.completedJobs });
   });
 
   app.post("/api/listings/:id/reviews", (req, res) => {

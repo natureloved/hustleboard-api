@@ -150,9 +150,17 @@ test("seller manages own gig with private token, handshake unlocks review", asyn
   });
   assert.equal(earlyReview.status, 403);
 
-  const hs = await fetch(`${base}/api/listings/${listing.id}/handshake`, { method: "POST" });
+  const hs = await fetch(`${base}/api/listings/${listing.id}/handshake`, {
+    method: "POST", headers: { "x-visitor-id": "buyer-a" },
+  });
   const { code } = await hs.json();
   assert.match(code, /^\d{4}$/);
+
+  // Same buyer tapping Chat again gets the same live code.
+  const hsAgain = await fetch(`${base}/api/listings/${listing.id}/handshake`, {
+    method: "POST", headers: { "x-visitor-id": "buyer-a" },
+  });
+  assert.equal((await hsAgain.json()).code, code);
 
   const wrong = await fetch(`${base}/api/listings/${listing.id}/handshake/confirm`, {
     method: "POST",
@@ -177,6 +185,20 @@ test("seller manages own gig with private token, handshake unlocks review", asyn
   assert.equal(reviewedBody.rating, 5);
   assert.equal(reviewedBody.reviewCount, 1);
   assert.equal(reviewedBody.completedJobs, 1);
+
+  // Same buyer, second job: confirms but does not inflate the badge.
+  const hs2 = await fetch(`${base}/api/listings/${listing.id}/handshake`, {
+    method: "POST", headers: { "x-visitor-id": "buyer-a" },
+  });
+  const code2 = (await hs2.json()).code;
+  const confirmed2 = await fetch(`${base}/api/listings/${listing.id}/handshake/confirm`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ code: code2 }),
+  });
+  const confirmed2Body = await confirmed2.json();
+  assert.equal(confirmed2Body.counted, false);
+  assert.equal(confirmed2Body.completedJobs, 1);
 });
 
 test("I-need requests: post, contact once per visitor, delete with token", async () => {
