@@ -164,14 +164,21 @@ test("seller manages own gig with private token, handshake unlocks review", asyn
 
   const wrong = await fetch(`${base}/api/listings/${listing.id}/handshake/confirm`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", "x-manage-token": listing.manageToken },
     body: JSON.stringify({ code: "0000" === code ? "1111" : "0000" }),
   });
   assert.equal(wrong.status, 400);
 
+  const faked = await fetch(`${base}/api/listings/${listing.id}/handshake/confirm`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "x-visitor-id": "buyer-a" },
+    body: JSON.stringify({ code }),
+  });
+  assert.equal(faked.status, 401, "a buyer cannot confirm their own code");
+
   const confirmed = await fetch(`${base}/api/listings/${listing.id}/handshake/confirm`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", "x-manage-token": listing.manageToken },
     body: JSON.stringify({ code }),
   });
   assert.equal((await confirmed.json()).completedJobs, 1);
@@ -193,7 +200,7 @@ test("seller manages own gig with private token, handshake unlocks review", asyn
   const code2 = (await hs2.json()).code;
   const confirmed2 = await fetch(`${base}/api/listings/${listing.id}/handshake/confirm`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", "x-manage-token": listing.manageToken },
     body: JSON.stringify({ code: code2 }),
   });
   const confirmed2Body = await confirmed2.json();

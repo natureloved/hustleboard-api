@@ -251,6 +251,7 @@ CORS allows only the frontend origin.</p>
     if (visitor && !listing.visitors.has(visitor)) {
       listing.visitors.add(visitor);
       listing.interest += 1;
+      store.save(snapshot()); // this route is a GET, so the write-through above skips it
     } else if (!visitor) {
       listing.interest += 1;
     }
@@ -293,6 +294,11 @@ CORS allows only the frontend origin.</p>
   app.post("/api/listings/:id/handshake/confirm", (req, res) => {
     const listing = listings.find((l) => l.id === req.params.id);
     if (!listing) return res.status(404).json({ error: "listing not found" });
+    // Only the seller may confirm. Without this, a buyer could confirm their
+    // own code and fake both badges and reviews.
+    if (!ownsListing(req, listing)) {
+      return res.status(401).json({ error: "only the seller of this gig can confirm a code" });
+    }
     const entry = handshakes.get(String(req.body?.code ?? ""));
     if (!entry || entry.listingId !== listing.id) {
       return res.status(400).json({ error: "that code does not match this gig" });
@@ -426,6 +432,7 @@ CORS allows only the frontend origin.</p>
     if (visitor && !request.visitors.has(visitor)) {
       request.visitors.add(visitor);
       request.responses += 1;
+      store.save(snapshot()); // this route is a GET, so the write-through above skips it
     } else if (!visitor) {
       request.responses += 1;
     }
