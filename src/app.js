@@ -119,6 +119,32 @@ export function createApp() {
     Boolean(req.get("x-manage-token")) &&
     listing.manageTokenHash === hash(req.get("x-manage-token"));
 
+  app.get("/", (_req, res) => {
+    res.type("html").send(`<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HustleBoard API</title>
+<style>
+  body { font-family: system-ui, sans-serif; background: #f7f5ee; color: #14201a;
+         max-width: 640px; margin: 48px auto; padding: 0 20px; line-height: 1.6; }
+  h1 span { color: #0f7a3d; }
+  a { color: #0f7a3d; font-weight: 700; }
+  code { background: #fff; border: 1px solid #e2ded0; border-radius: 6px; padding: 2px 7px; }
+  li { margin: 8px 0; }
+</style></head><body>
+<h1>Hustle<span>Board</span> API</h1>
+<p>This is the backend for HustleBoard, running in Docker on Render.
+CORS allows only the frontend origin.</p>
+<p><a href="https://hustleboard-web.vercel.app">Open the HustleBoard app</a></p>
+<ul>
+  <li><code>GET /api/health</code> service status</li>
+  <li><code>GET /api/listings</code> gigs on the board</li>
+  <li><code>GET /api/requests</code> I-need board</li>
+  <li><code>GET /api/categories</code> categories</li>
+</ul>
+</body></html>`);
+  });
+
   app.get("/api/health", (_req, res) => {
     res.json({ status: "ok", service: "hustleboard-api", time: new Date().toISOString() });
   });
