@@ -11,9 +11,11 @@ Render deployment + CORS restricted to the frontend only.
 
 ## Stack
 
-Node.js + Express. In-memory store seeded with clearly marked demo
-listings (no real phone numbers). Data resets on restart; a database
-is roadmap step 1.
+Node.js + Express with Postgres on Neon. Board state persists across
+restarts and redeploys. No demo listings: the board shows real gigs
+only. Sellers sign in with Google to post (rate limited); buyers never
+sign up. Handshake codes confirm completed jobs and unlock verified
+reviews.
 
 ## CORS
 
@@ -55,7 +57,7 @@ only on Render, never in frontend code.
 | GET    | `/api/health`               | Health check (Render + Docker)            |
 | GET    | `/api/categories`           | Listing categories                        |
 | GET    | `/api/listings`             | List; `?search=`, `?category=`, `?sort=new\|price-asc\|price-desc` |
-| POST   | `/api/listings`             | Post a gig (validated, Nigerian phone)    |
+| POST   | `/api/listings`             | Post a gig (Google sign-in required)      |
 | GET    | `/api/listings/:id/contact` | Reveal WhatsApp link, count interest      |
 | POST   | `/api/listings/:id/report`  | Report a listing                          |
 | DELETE | `/api/listings/:id`         | Admin only (`x-admin-key`)                |

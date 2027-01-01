@@ -273,7 +273,14 @@ CORS allows only the frontend origin.</p>
     res.json({ count: result.length, listings: result.map(publicListing) });
   });
 
+  const postHits = new Map();
   app.post("/api/listings", (req, res) => {
+    const user = currentUser(req);
+    if (!user) return res.status(401).json({ error: "sign in with Google to post a gig" });
+    const now = Date.now();
+    const hits = (postHits.get(user.sub) ?? []).filter((t) => now - t < 3600_000);
+    if (hits.length >= 10) return res.status(429).json({ error: "too many gigs this hour, try again later" });
+    hits.push(now); postHits.set(user.sub, hits);
     const { value, error } = validateListingInput(req.body);
     if (error) return res.status(400).json({ error });
     const manageToken = newToken();
@@ -309,7 +316,11 @@ CORS allows only the frontend origin.</p>
     }
     const { value, error } = validateListingInput(req.body, true);
     if (error) return res.status(400).json({ error });
+    const identityChanged =
+      (value.seller !== undefined && value.seller !== listing.seller) ||
+      (value.whatsapp !== undefined && value.whatsapp !== listing.whatsapp);
     Object.assign(listing, value);
+    if (identityChanged) listing.identityVerified = false;
     return res.json(publicListing(listing));
   });
 
@@ -338,15 +349,20 @@ CORS allows only the frontend origin.</p>
     const visitor = String(req.get("x-visitor-id") ?? "").slice(0, 80);
     // One live code per buyer per gig: tapping Chat again returns the
     // same code instead of minting a new one.
+    const now = Date.now();
     for (const [code, entry] of handshakes) {
+      const expired = entry.expiresAt && entry.expiresAt < now;
+      if (expired || entry.status === "reviewed") { handshakes.delete(code); continue; }
       if (entry.listingId === listing.id && entry.visitor === visitor && entry.status === "pending") {
         return res.json({ code, status: entry.status });
       }
     }
-    let code;
-    do {
-      code = String(Math.floor(1000 + Math.random() * 9000));
-    } while (handshakes.has(code));
+    let code = null;
+    for (let attempt = 0; attempt < 200 && !code; attempt += 1) {
+      const candidate = String(Math.floor(1000 + Math.random() * 9000));
+      if (!handshakes.has(candidate)) code = candidate;
+    }
+    if (!code) return res.status(503).json({ error: "too many open codes right now, try again shortly" });
     handshakes.set(code, {
       listingId: listing.id, visitor, status: "pending",
       createdAt: Date.now(), expiresAt: Date.now() + 7 * 24 * 3600_000,
@@ -393,8 +409,9 @@ CORS allows only the frontend origin.</p>
     const listing = listings.find((l) => l.id === req.params.id);
     if (!listing) return res.status(404).json({ error: "listing not found" });
     const entry = handshakes.get(String(req.body?.code ?? ""));
-    if (!entry || entry.listingId !== listing.id || entry.status !== "confirmed") {
-      return res.status(403).json({ error: "only a buyer with a confirmed handshake can review" });
+    const visitor = String(req.get("x-visitor-id") ?? "").slice(0, 80);
+    if (!entry || entry.listingId !== listing.id || entry.status !== "confirmed" || !visitor || entry.visitor !== visitor) {
+      return res.status(403).json({ error: "only the buyer who holds this code can review" });
     }
     const rating = Number(req.body?.rating);
     const text = String(req.body?.text ?? "").trim();
@@ -405,6 +422,24 @@ CORS allows only the frontend origin.</p>
     entry.status = "reviewed";
     listing.reviews.unshift({ rating, text, at: new Date().toISOString() });
     return res.status(201).json(publicListing(listing));
+  });
+
+  app.get("/api/sellers/:key/profile", (req, res) => {
+    const key = decodeURIComponent(req.params.key);
+    const mine = listings.filter((l) => (l.ownerSub && l.ownerSub === key) || l.seller === key);
+    if (!mine.length) return res.status(404).json({ error: "seller not found" });
+    const reviews = mine.flatMap((l) => l.reviews.map((r) => ({ ...r, gig: l.title })));
+    return res.json({
+      seller: mine[0].seller,
+      department: mine.find((l) => l.department)?.department ?? "",
+      level: mine.find((l) => l.level)?.level ?? "",
+      identityVerified: mine.some((l) => l.identityVerified),
+      gigs: mine.map(publicListing),
+      completedJobs: mine.reduce((sum, l) => sum + l.completedJobs, 0),
+      reviewCount: reviews.length,
+      rating: reviews.length ? Math.round((reviews.reduce((sum, r) => sum + r.rating, 0) / reviews.length) * 10) / 10 : null,
+      reviews: reviews.slice(0, 10),
+    });
   });
 
   app.post("/api/listings/:id/report", (req, res) => {

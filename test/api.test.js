@@ -7,11 +7,14 @@ const { createApp } = await import("../src/app.js");
 
 let server;
 let base;
+let authToken;
 
 before(async () => {
-  server = createApp().listen(0, "127.0.0.1");
+  server = createApp(undefined, { verifyGoogle: async () => ({ sub: "g-test", email: "test@example.com", name: "Test", picture: "" }) }).listen(0, "127.0.0.1");
   await new Promise((r) => server.once("listening", r));
   base = `http://127.0.0.1:${server.address().port}`;
+  const auth = await fetch(`${base}/api/auth/google`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ credential: "test" }) });
+  authToken = (await auth.json()).token;
 });
 
 after(() => server.close());
@@ -49,7 +52,7 @@ test("listings never expose phone numbers", async () => {
 test("post a gig, reveal contact, report, admin delete", async () => {
   const created = await fetch(`${base}/api/listings`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${authToken}` },
     body: JSON.stringify({
       title: "Website for your student brand",
       category: "Design",
@@ -118,7 +121,7 @@ test("post a gig, reveal contact, report, admin delete", async () => {
 test("seller manages own gig with private token, handshake unlocks review", async () => {
   const created = await fetch(`${base}/api/listings`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${authToken}` },
     body: JSON.stringify({
       title: "Braids by Tola", category: "Hair & Beauty", price: 7000,
       description: "Neat braids, hostel service.", seller: "Tola",
@@ -185,7 +188,7 @@ test("seller manages own gig with private token, handshake unlocks review", asyn
 
   const reviewed = await fetch(`${base}/api/listings/${listing.id}/reviews`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", "x-visitor-id": "buyer-a" },
     body: JSON.stringify({ code, rating: 5, text: "Neat work, finished early" }),
   });
   const reviewedBody = await reviewed.json();
@@ -211,7 +214,7 @@ test("seller manages own gig with private token, handshake unlocks review", asyn
 test("I-need requests: post, contact once per visitor, delete with token", async () => {
   const created = await fetch(`${base}/api/requests`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${authToken}` },
     body: JSON.stringify({
       title: "Need braids by Friday", category: "Hair & Beauty",
       budget: 7000, buyer: "Ada", whatsapp: "0803 555 0202", hours: 20,
@@ -243,7 +246,7 @@ test("I-need requests: post, contact once per visitor, delete with token", async
 test("rejects invalid input", async () => {
   const badPhone = await fetch(`${base}/api/listings`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${authToken}` },
     body: JSON.stringify({
       title: "X", category: "Design", price: 1000,
       description: "Y", seller: "Z", whatsapp: "12345",
@@ -253,7 +256,7 @@ test("rejects invalid input", async () => {
 
   const badCategory = await fetch(`${base}/api/listings`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${authToken}` },
     body: JSON.stringify({
       title: "X", category: "Spaceships", price: 1000,
       description: "Y", seller: "Z", whatsapp: "08031234567",
@@ -274,7 +277,7 @@ test("search, category filter and price sort work", async () => {
 test("department and level are public, matric is private and hashed", async () => {
   const created = await fetch(`${base}/api/listings`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${authToken}` },
     body: JSON.stringify({
       title: "Data analysis help", category: "Tutoring", price: 5000,
       description: "SPSS and Excel help for final year projects.",
