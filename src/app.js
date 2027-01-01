@@ -1,6 +1,6 @@
 import express from "express";
 import cors from "cors";
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 
 /**
  * HustleBoard API: campus gigs and services for ACU students.
@@ -40,7 +40,7 @@ const hash = (value) => createHash("sha256").update(String(value)).digest("hex")
 const newToken = () => randomBytes(24).toString("base64url");
 
 function publicListing(l) {
-  const { whatsapp, reports, reportDetails, manageTokenHash, visitors, completedBy, matricHash, ...rest } = l;
+  const { whatsapp, reports, reportDetails, manageTokenHash, visitors, completedBy, matricHash, ownerSub, ...rest } = l;
   const reviews = l.reviews ?? [];
   return {
     ...rest,
@@ -107,7 +107,7 @@ function validateListingInput(body, partial = false) {
   return { value: out };
 }
 
-export function createApp(store = { initial: null, save: async () => {} }) {
+export function createApp(store = { initial: null, save: async () => {} }, options = {}) {
   const app = express();
 
   app.use(
@@ -131,11 +131,13 @@ export function createApp(store = { initial: null, save: async () => {} }) {
   let listings = revive(store.initial?.listings);
   let requests = revive(store.initial?.requests);
   const handshakes = new Map(Object.entries(store.initial?.handshakes ?? {}));
+  const users = new Map(Object.entries(store.initial?.users ?? {})); // google sub -> profile
 
   const snapshot = () => ({
     listings: listings.map((l) => ({ ...l, visitors: [...l.visitors], completedBy: [...l.completedBy] })),
     requests: requests.map((r) => ({ ...r, visitors: [...(r.visitors ?? [])], completedBy: undefined })),
     handshakes: Object.fromEntries(handshakes),
+    users: Object.fromEntries(users),
   });
   // Write through after every successful mutation.
   app.use((req, res, next) => {
@@ -151,9 +153,75 @@ export function createApp(store = { initial: null, save: async () => {} }) {
     const adminKey = process.env.ADMIN_KEY;
     return Boolean(adminKey) && req.get("x-admin-key") === adminKey;
   };
-  const ownsListing = (req, listing) =>
-    Boolean(req.get("x-manage-token")) &&
-    listing.manageTokenHash === hash(req.get("x-manage-token"));
+  // Seller sessions: Google verifies identity, we issue a 30-day HMAC
+  // session token. No passwords are ever stored.
+  const sessionSecret = process.env.SESSION_SECRET || process.env.ADMIN_KEY || "dev-only-secret";
+  const signSession = (sub) => {
+    const payload = Buffer.from(JSON.stringify({ sub, exp: Date.now() + 30 * 24 * 3600_000 })).toString("base64url");
+    const sig = createHmac("sha256", sessionSecret).update(payload).digest("base64url");
+    return `${payload}.${sig}`;
+  };
+  const currentUser = (req) => {
+    const token = (req.get("authorization") ?? "").replace(/^Bearer /, "");
+    const [payload, sig] = token.split(".");
+    if (!payload || !sig) return null;
+    const expected = createHmac("sha256", sessionSecret).update(payload).digest("base64url");
+    if (sig.length !== expected.length || !timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) return null;
+    try {
+      const data = JSON.parse(Buffer.from(payload, "base64url").toString());
+      if (data.exp < Date.now()) return null;
+      return users.get(data.sub) ?? null;
+    } catch { return null; }
+  };
+  const ownsListing = (req, listing) => {
+    const user = currentUser(req);
+    if (user && listing.ownerSub === user.sub) return true;
+    return Boolean(req.get("x-manage-token")) &&
+      listing.manageTokenHash === hash(req.get("x-manage-token"));
+  };
+
+  const verifyGoogle = options.verifyGoogle ?? (async (credential) => {
+    const clientId = process.env.GOOGLE_CLIENT_ID;
+    if (!clientId) throw new Error("sign-in is not configured yet");
+    const res = await fetch(`https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(credential)}`);
+    if (!res.ok) throw new Error("invalid Google credential");
+    const info = await res.json();
+    if (info.aud !== clientId || info.email_verified !== "true") throw new Error("invalid Google credential");
+    return { sub: info.sub, email: info.email, name: info.name ?? "", picture: info.picture ?? "" };
+  });
+
+  app.post("/api/auth/google", async (req, res) => {
+    try {
+      const profile = await verifyGoogle(String(req.body?.credential ?? ""));
+      const user = { ...profile, createdAt: users.get(profile.sub)?.createdAt ?? new Date().toISOString() };
+      users.set(profile.sub, user);
+      store.save(snapshot());
+      return res.json({ token: signSession(profile.sub), user: { email: user.email, name: user.name, picture: user.picture } });
+    } catch (err) {
+      return res.status(401).json({ error: err.message });
+    }
+  });
+
+  app.get("/api/auth/me", (req, res) => {
+    const user = currentUser(req);
+    if (!user) return res.status(401).json({ error: "not signed in" });
+    return res.json({
+      user: { email: user.email, name: user.name, picture: user.picture },
+      myListings: listings.filter((l) => l.ownerSub === user.sub).map((l) => l.id),
+    });
+  });
+
+  // Attach an existing gig to your account. Needs the private edit token,
+  // so only the real seller can claim it.
+  app.post("/api/listings/:id/claim", (req, res) => {
+    const user = currentUser(req);
+    if (!user) return res.status(401).json({ error: "sign in first" });
+    const listing = listings.find((l) => l.id === req.params.id);
+    if (!listing) return res.status(404).json({ error: "listing not found" });
+    if (!ownsListing(req, listing)) return res.status(401).json({ error: "manage token required" });
+    listing.ownerSub = user.sub;
+    return res.json(publicListing(listing));
+  });
 
   app.get("/", (_req, res) => {
     res.type("html").send(`<!doctype html>
@@ -216,6 +284,7 @@ CORS allows only the frontend origin.</p>
       department: value.department ?? "",
       level: value.level ?? "",
       identityVerified: false,
+      ownerSub: currentUser(req)?.sub ?? null,
       interest: 0,
       visitors: new Set(),
       reports: 0,

@@ -294,3 +294,50 @@ test("department and level are public, matric is private and hashed", async () =
   const verifyNoKey = await fetch(`${base}/api/admin/listings/${body.id}/verify`, { method: "POST" });
   assert.equal(verifyNoKey.status, 401);
 });
+
+test("google seller sign-in owns gigs without manage token", async () => {
+  const app = createApp(
+    { initial: null, save: async () => {} },
+    { verifyGoogle: async () => ({ sub: "g-123", email: "ade@example.com", name: "Ade", picture: "" }) },
+  );
+  const srv = app.listen(0, "127.0.0.1");
+  await new Promise((r) => srv.once("listening", r));
+  const b = `http://127.0.0.1:${srv.address().port}`;
+  try {
+    const auth = await fetch(`${b}/api/auth/google`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ credential: "fake" }),
+    });
+    const { token, user } = await auth.json();
+    assert.equal(user.email, "ade@example.com");
+
+    const created = await fetch(`${b}/api/listings`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", authorization: `Bearer ${token}` },
+      body: JSON.stringify({
+        title: "Logo design", category: "Design", price: 10000,
+        description: "Clean logo in 48 hours.", seller: "Ade",
+        whatsapp: "0803 123 4567", location: "ACU campus",
+      }),
+    });
+    const listing = await created.json();
+    assert.equal("ownerSub" in listing, false);
+
+    // Signed-in owner can confirm and edit with no manage token.
+    const hs = await fetch(`${b}/api/listings/${listing.id}/handshake`, {
+      method: "POST", headers: { "x-visitor-id": "buyer-1" },
+    });
+    const { code } = await hs.json();
+    const confirmed = await fetch(`${b}/api/listings/${listing.id}/handshake/confirm`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", authorization: `Bearer ${token}` },
+      body: JSON.stringify({ code }),
+    });
+    assert.equal((await confirmed.json()).completedJobs, 1);
+
+    const me = await fetch(`${b}/api/auth/me`, { headers: { authorization: `Bearer ${token}` } });
+    assert.deepEqual((await me.json()).myListings, [listing.id]);
+  } finally {
+    srv.close();
+  }
+});
