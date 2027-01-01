@@ -344,3 +344,17 @@ test("google seller sign-in owns gigs without manage token", async () => {
     srv.close();
   }
 });
+
+test("a whole class on one Wi-Fi can use the board", async () => {
+  const srv = createApp({ initial: null, save: async () => {} }).listen(0, "127.0.0.1");
+  await new Promise((r) => srv.once("listening", r));
+  const b = `http://127.0.0.1:${srv.address().port}`;
+  const hit = (path) => fetch(`${b}${path}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+  try {
+    for (let i = 0; i < 100; i++) assert.notEqual((await hit("/api/listings/x/handshake")).status, 429);
+    for (let i = 0; i < 40; i++) assert.notEqual((await hit("/api/requests")).status, 429);
+    assert.equal((await hit("/api/requests")).status, 429);
+  } finally {
+    srv.close();
+  }
+});
