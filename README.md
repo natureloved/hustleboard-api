@@ -60,7 +60,18 @@ only on Render, never in frontend code.
 | POST   | `/api/listings`             | Post a gig (Google sign-in required)      |
 | GET    | `/api/listings/:id/contact` | Reveal WhatsApp link, count interest      |
 | POST   | `/api/listings/:id/report`  | Report a listing                          |
-| DELETE | `/api/listings/:id`         | Admin only (`x-admin-key`)                |
+| DELETE | `/api/listings/:id`         | Owner or admin (`x-admin-key`)            |
+| PATCH  | `/api/listings/:id`         | Edit own gig                              |
+| POST   | `/api/auth/google`          | Seller sign-in, returns session token     |
+| GET    | `/api/auth/me`              | Signed-in seller and their gig ids        |
+| POST   | `/api/listings/:id/claim`   | Attach gig to signed-in account           |
+| POST   | `/api/listings/:id/handshake` | Buyer handshake code (rate limited)     |
+| POST   | `/api/listings/:id/handshake/confirm` | Seller confirms completed job   |
+| POST   | `/api/listings/:id/reviews` | Verified review from code holder          |
+| POST   | `/api/listings/:id/report`  | Report with reason                        |
+| GET    | `/api/sellers/:key/profile` | Seller profile across all gigs            |
+| GET/POST | `/api/requests`           | I-need board (POST rate limited)          |
+| GET    | `/api/admin/reports`        | Admin: reported listings                  |
 
 ## Run locally
 
@@ -82,7 +93,10 @@ docker run -p 3000:3000 -e FRONTEND_URL=http://localhost:5173 -e ADMIN_KEY=chang
 2. Runtime: **Docker** (Render builds the `Dockerfile` in this repo).
 3. Health check path: `/api/health`.
 4. Environment variables: `FRONTEND_URL` = exact Vercel frontend URL,
-   no trailing slash; `ADMIN_KEY` = a secret only you know.
+   no trailing slash; `ADMIN_KEY` = a secret only you know;
+   `DATABASE_URL` = Postgres connection string; `GOOGLE_CLIENT_ID` =
+   OAuth client ID for seller sign-in; `SESSION_SECRET` = long random
+   value signing session tokens, different from `ADMIN_KEY`.
 
 A `render.yaml` blueprint is included.
 

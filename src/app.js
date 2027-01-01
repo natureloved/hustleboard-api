@@ -109,6 +109,16 @@ function validateListingInput(body, partial = false) {
 
 export function createApp(store = { initial: null, save: async () => {} }, options = {}) {
   const app = express();
+  app.set("trust proxy", 1); // Render sits behind one proxy hop
+  const ipHits = new Map();
+  const rateLimit = (bucket, max, windowMs) => (req, res, next) => {
+    const key = `${bucket}:${req.ip}`;
+    const now = Date.now();
+    const hits = (ipHits.get(key) ?? []).filter((t) => now - t < windowMs);
+    if (hits.length >= max) return res.status(429).json({ error: "too many requests, try again shortly" });
+    hits.push(now); ipHits.set(key, hits);
+    return next();
+  };
 
   app.use(
     cors({
@@ -343,7 +353,7 @@ CORS allows only the frontend origin.</p>
   });
 
   // Handshake: buyer creates a code, seller confirms it, buyer reviews.
-  app.post("/api/listings/:id/handshake", (req, res) => {
+  app.post("/api/listings/:id/handshake", rateLimit("handshake", 20, 3600_000), (req, res) => {
     const listing = listings.find((l) => l.id === req.params.id);
     if (!listing) return res.status(404).json({ error: "listing not found" });
     const visitor = String(req.get("x-visitor-id") ?? "").slice(0, 80);
@@ -495,7 +505,7 @@ CORS allows only the frontend origin.</p>
     res.json({ count: live.length, requests: live.map(publicRequest) });
   });
 
-  app.post("/api/requests", (req, res) => {
+  app.post("/api/requests", rateLimit("requests", 5, 3600_000), (req, res) => {
     const { title, category, budget, buyer, whatsapp, hours = 48 } = req.body ?? {};
     if (!title?.trim() || title.trim().length > 90) {
       return res.status(400).json({ error: "title is required, 90 characters or less" });
