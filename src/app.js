@@ -40,10 +40,14 @@ const hash = (value) => createHash("sha256").update(String(value)).digest("hex")
 const newToken = () => randomBytes(24).toString("base64url");
 
 function publicListing(l) {
-  const { whatsapp, reports, reportDetails, manageTokenHash, visitors, completedBy, ...rest } = l;
+  const { whatsapp, reports, reportDetails, manageTokenHash, visitors, completedBy, matricHash, ...rest } = l;
   const reviews = l.reviews ?? [];
   return {
     ...rest,
+    matricOnFile: Boolean(matricHash),
+    identityVerified: Boolean(l.identityVerified),
+    department: l.department ?? "",
+    level: l.level ?? "",
     reviewCount: reviews.length,
     rating: reviews.length
       ? Math.round((reviews.reduce((s, r) => s + r.rating, 0) / reviews.length) * 10) / 10
@@ -57,7 +61,7 @@ function publicRequest(r) {
 }
 
 function validateListingInput(body, partial = false) {
-  const { title, category, price, description, seller, whatsapp, location } = body ?? {};
+  const { title, category, price, description, seller, whatsapp, location, department, level, matric } = body ?? {};
   const out = {};
   if (!partial || title !== undefined) {
     if (!title?.trim() || title.trim().length > 90) return { error: "title is required, 90 characters or less" };
@@ -87,7 +91,19 @@ function validateListingInput(body, partial = false) {
     if (!phone) return { error: "whatsapp must be a valid Nigerian number, e.g. 0803 123 4567" };
     out.whatsapp = phone;
   }
-  if (location !== undefined) out.location = String(location).trim();
+  if (location !== undefined) out.location = String(location).trim().slice(0, 60);
+  if (department !== undefined) out.department = String(department).trim().slice(0, 60);
+  if (level !== undefined) {
+    const allowed = ["", "100", "200", "300", "400", "500", "600"];
+    if (!allowed.includes(String(level))) return { error: "level must be 100 to 600" };
+    out.level = String(level);
+  }
+  // Matric is private: only its hash is stored, it is never returned.
+  if (matric !== undefined && String(matric).trim()) {
+    const normalized = String(matric).trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
+    if (normalized.length < 5 || normalized.length > 20) return { error: "matric number looks too short" };
+    out.matricHash = hash(normalized);
+  }
   return { value: out };
 }
 
@@ -197,6 +213,9 @@ CORS allows only the frontend origin.</p>
       id: randomUUID(),
       ...value,
       location: value.location ?? "",
+      department: value.department ?? "",
+      level: value.level ?? "",
+      identityVerified: false,
       interest: 0,
       visitors: new Set(),
       reports: 0,
@@ -323,6 +342,16 @@ CORS allows only the frontend origin.</p>
     listing.reports += 1;
     listing.reportDetails.push({ reason: reason || "No details given", at: new Date().toISOString() });
     return res.json({ reported: true, reports: listing.reports });
+  });
+
+  // Admin marks a seller identity-checked after seeing their student ID
+  // privately. The matric number itself is never displayed anywhere.
+  app.post("/api/admin/listings/:id/verify", (req, res) => {
+    if (!isAdmin(req)) return res.status(401).json({ error: "admin key required" });
+    const listing = listings.find((l) => l.id === req.params.id);
+    if (!listing) return res.status(404).json({ error: "listing not found" });
+    listing.identityVerified = req.body?.verified !== false;
+    return res.json(publicListing(listing));
   });
 
   app.get("/api/admin/reports", (req, res) => {

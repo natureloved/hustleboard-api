@@ -263,3 +263,27 @@ test("search, category filter and price sort work", async () => {
   const prices = sorted.listings.map((l) => l.price);
   assert.deepEqual(prices, [...prices].sort((a, b) => a - b));
 });
+
+test("department and level are public, matric is private and hashed", async () => {
+  const created = await fetch(`${base}/api/listings`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      title: "Data analysis help", category: "Tutoring", price: 5000,
+      description: "SPSS and Excel help for final year projects.",
+      seller: "Tobi", whatsapp: "0803 555 1234", location: "Library",
+      department: "Computer Science", level: "300", matric: "ACU/2023/1234",
+    }),
+  });
+  const body = await created.json();
+  assert.equal(created.status, 201);
+  assert.equal(body.department, "Computer Science");
+  assert.equal(body.level, "300");
+  assert.equal(body.matricOnFile, true);
+  assert.equal(body.identityVerified, false);
+  assert.equal(JSON.stringify(body).includes("ACU"), false);
+  assert.equal("matricHash" in body, false);
+
+  const verifyNoKey = await fetch(`${base}/api/admin/listings/${body.id}/verify`, { method: "POST" });
+  assert.equal(verifyNoKey.status, 401);
+});
