@@ -34,7 +34,7 @@ function normalizePhone(raw) {
   return match ? `234${match[1]}` : null;
 }
 
-function publicListing({ whatsapp, reports, ...rest }) {
+function publicListing({ whatsapp, reports, reportDetails, ...rest }) {
   return rest;
 }
 
@@ -61,6 +61,7 @@ export function createApp() {
     id: randomUUID(),
     interest: 0,
     reports: 0,
+    reportDetails: [],
     demo: true,
     whatsapp: null,
     createdAt: new Date().toISOString(),
@@ -175,6 +176,7 @@ export function createApp() {
       location: String(location).trim(),
       interest: 0,
       reports: 0,
+      reportDetails: [],
       demo: false,
       createdAt: new Date().toISOString(),
     };
@@ -204,8 +206,32 @@ export function createApp() {
   app.post("/api/listings/:id/report", (req, res) => {
     const listing = listings.find((l) => l.id === req.params.id);
     if (!listing) return res.status(404).json({ error: "listing not found" });
+    const reason = String(req.body?.reason ?? "").trim();
+    if (reason && (reason.length < 3 || reason.length > 300)) {
+      return res.status(400).json({ error: "reason must be between 3 and 300 characters" });
+    }
     listing.reports += 1;
+    listing.reportDetails.push({
+      reason: reason || "No details given",
+      at: new Date().toISOString(),
+    });
     return res.json({ reported: true, reports: listing.reports });
+  });
+
+  // Admin only: see what each report actually says, so the offense is clear
+  // before deciding whether to remove a listing.
+  app.get("/api/admin/reports", (req, res) => {
+    const adminKey = process.env.ADMIN_KEY;
+    if (!adminKey || req.get("x-admin-key") !== adminKey) {
+      return res.status(401).json({ error: "admin key required" });
+    }
+    const reported = listings
+      .filter((l) => l.reports > 0)
+      .map((l) => ({
+        id: l.id, title: l.title, seller: l.seller,
+        reports: l.reports, reportDetails: l.reportDetails,
+      }));
+    return res.json({ count: reported.length, listings: reported });
   });
 
   app.delete("/api/listings/:id", (req, res) => {

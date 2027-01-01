@@ -43,6 +43,7 @@ test("listings never expose phone numbers", async () => {
   for (const listing of listings) {
     assert.equal("whatsapp" in listing, false);
     assert.equal("reports" in listing, false);
+    assert.equal("reportDetails" in listing, false);
   }
 });
 
@@ -70,8 +71,29 @@ test("post a gig, reveal contact, report, admin delete", async () => {
   assert.ok(contactBody.whatsappUrl.startsWith("https://wa.me/2348031234567"));
   assert.equal(contactBody.interest, 1);
 
-  const reported = await fetch(`${base}/api/listings/${listing.id}/report`, { method: "POST" });
+  const reported = await fetch(`${base}/api/listings/${listing.id}/report`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ reason: "Asked for payment upfront then stopped replying" }),
+  });
   assert.equal((await reported.json()).reports, 1);
+
+  const badReason = await fetch(`${base}/api/listings/${listing.id}/report`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ reason: "x" }),
+  });
+  assert.equal(badReason.status, 400);
+
+  const reportsDenied = await fetch(`${base}/api/admin/reports`);
+  assert.equal(reportsDenied.status, 401);
+
+  const reportsRes = await fetch(`${base}/api/admin/reports`, {
+    headers: { "x-admin-key": "test-admin-key" },
+  });
+  const reportsBody = await reportsRes.json();
+  const mine = reportsBody.listings.find((l) => l.id === listing.id);
+  assert.equal(mine.reportDetails[0].reason, "Asked for payment upfront then stopped replying");
 
   const denied = await fetch(`${base}/api/listings/${listing.id}`, { method: "DELETE" });
   assert.equal(denied.status, 401);
