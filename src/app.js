@@ -1,18 +1,21 @@
 import express from "express";
 import cors from "cors";
-import { randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 
 /**
  * HustleBoard API: campus gigs and services for ACU students.
  *
- * CORS rule for this assignment: exactly ONE browser origin may read this
- * API, the HustleBoard frontend, from the FRONTEND_URL environment
- * variable (http://localhost:5173 locally, the Vercel URL in production).
+ * CORS rule: exactly ONE browser origin may read this API, the
+ * HustleBoard frontend, from the FRONTEND_URL environment variable.
  * No "*", no extra origins.
  *
- * Privacy rule: sellers' WhatsApp numbers are never in list responses.
- * The frontend must call GET /api/listings/:id/contact to reveal one,
- * which also counts interest in the listing.
+ * Privacy rule: WhatsApp numbers are never in list responses. The
+ * frontend calls the contact endpoint to reveal one, which also counts
+ * interest, once per visitor.
+ *
+ * Trust rule: a completed job needs a handshake. The buyer gets a
+ * 4-digit code, the seller enters it, completedJobs goes up, and only
+ * then can that buyer review. HustleBoard never holds money.
  */
 const FRONTEND_URL = process.env.FRONTEND_URL?.replace(/\/$/, "");
 
@@ -29,13 +32,63 @@ export const CATEGORIES = [
 
 function normalizePhone(raw) {
   const digits = String(raw ?? "").replace(/[\s-]/g, "");
-  // Nigerian numbers: 0803..., +234803..., or 234803...
   const match = digits.match(/^(?:\+234|234|0)([789][01]\d{8})$/);
   return match ? `234${match[1]}` : null;
 }
 
-function publicListing({ whatsapp, reports, reportDetails, ...rest }) {
+const hash = (value) => createHash("sha256").update(String(value)).digest("hex");
+const newToken = () => randomBytes(24).toString("base64url");
+
+function publicListing(l) {
+  const { whatsapp, reports, reportDetails, manageTokenHash, visitors, ...rest } = l;
+  const reviews = l.reviews ?? [];
+  return {
+    ...rest,
+    reviewCount: reviews.length,
+    rating: reviews.length
+      ? Math.round((reviews.reduce((s, r) => s + r.rating, 0) / reviews.length) * 10) / 10
+      : null,
+  };
+}
+
+function publicRequest(r) {
+  const { whatsapp, manageTokenHash, visitors, ...rest } = r;
   return rest;
+}
+
+function validateListingInput(body, partial = false) {
+  const { title, category, price, description, seller, whatsapp, location } = body ?? {};
+  const out = {};
+  if (!partial || title !== undefined) {
+    if (!title?.trim() || title.trim().length > 90) return { error: "title is required, 90 characters or less" };
+    out.title = title.trim();
+  }
+  if (!partial || description !== undefined) {
+    if (!description?.trim() || description.trim().length > 400) return { error: "description is required, 400 characters or less" };
+    out.description = description.trim();
+  }
+  if (!partial || seller !== undefined) {
+    if (!seller?.trim()) return { error: "seller is required" };
+    out.seller = seller.trim();
+  }
+  if (!partial || category !== undefined) {
+    if (!CATEGORIES.includes(category)) return { error: `category must be one of: ${CATEGORIES.join(", ")}` };
+    out.category = category;
+  }
+  if (!partial || price !== undefined) {
+    const priceNumber = Number(price);
+    if (!Number.isInteger(priceNumber) || priceNumber <= 0 || priceNumber > 10_000_000) {
+      return { error: "price must be a whole naira amount above 0" };
+    }
+    out.price = priceNumber;
+  }
+  if (!partial || whatsapp !== undefined) {
+    const phone = normalizePhone(whatsapp);
+    if (!phone) return { error: "whatsapp must be a valid Nigerian number, e.g. 0803 123 4567" };
+    out.whatsapp = phone;
+  }
+  if (location !== undefined) out.location = String(location).trim();
+  return { value: out };
 }
 
 export function createApp() {
@@ -44,85 +97,27 @@ export function createApp() {
   app.use(
     cors({
       origin(origin, callback) {
-        // Non-browser clients (curl, Render's health check) send no Origin.
-        // CORS is a browser rule, so they pass, but get no CORS header back.
         if (!origin) return callback(null, true);
         return callback(null, origin === FRONTEND_URL);
       },
-      methods: ["GET", "POST", "DELETE"],
+      methods: ["GET", "POST", "PATCH", "DELETE"],
     }),
   );
   app.use(express.json({ limit: "100kb" }));
 
-  // In-memory store, seeded with clearly marked demo listings (no real
-  // phone numbers) so the board is alive on first load. Data resets when
-  // the Render instance restarts; a database is roadmap step 1.
-  const seed = (fields) => ({
-    id: randomUUID(),
-    interest: 0,
-    reports: 0,
-    reportDetails: [],
-    demo: true,
-    whatsapp: null,
-    createdAt: new Date().toISOString(),
-    ...fields,
-  });
-  let listings = [
-    seed({
-      title: "Logo and flyer design for student brands",
-      category: "Design",
-      price: 5000,
-      description: "Clean logo, flyer or social media designs. First draft in 48 hours, two revisions included.",
-      seller: "Demo listing",
-      location: "Hostel area",
-      interest: 14,
-    }),
-    seed({
-      title: "Maths and physics tutoring, 100-200 level",
-      category: "Tutoring",
-      price: 3000,
-      description: "One-on-one sessions before tests and exams. Past questions worked through step by step.",
-      seller: "Demo listing",
-      location: "Library side",
-      interest: 9,
-    }),
-    seed({
-      title: "Braids, twists and wig revamp",
-      category: "Hair & Beauty",
-      price: 8000,
-      description: "Neat braiding with your own attachment. Home service inside campus hostels on weekends.",
-      seller: "Demo listing",
-      location: "Female hostel",
-      interest: 21,
-    }),
-    seed({
-      title: "Phone screen and charging port repair",
-      category: "Repairs",
-      price: 12000,
-      description: "Same-day screen replacement for most Android phones. Free check before you commit.",
-      seller: "Demo listing",
-      location: "School gate",
-      interest: 7,
-    }),
-    seed({
-      title: "Project typing, printing and binding",
-      category: "Typing & Printing",
-      price: 500,
-      description: "Per page, spiral and hardcover binding available. Send your file, collect the same day.",
-      seller: "Demo listing",
-      location: "Business centre",
-      interest: 18,
-    }),
-    seed({
-      title: "Small chops and birthday cakes to order",
-      category: "Food",
-      price: 15000,
-      description: "Fresh small chops packs and simple birthday cakes. Order at least one day ahead.",
-      seller: "Demo listing",
-      location: "Hostel area",
-      interest: 11,
-    }),
-  ];
+  // In-memory store until Postgres lands. No demo seeds: the board shows
+  // real gigs only, and an honest empty state until students post.
+  let listings = [];
+  let requests = [];
+  const handshakes = new Map(); // code -> { listingId, status, createdAt }
+
+  const isAdmin = (req) => {
+    const adminKey = process.env.ADMIN_KEY;
+    return Boolean(adminKey) && req.get("x-admin-key") === adminKey;
+  };
+  const ownsListing = (req, listing) =>
+    Boolean(req.get("x-manage-token")) &&
+    listing.manageTokenHash === hash(req.get("x-manage-token"));
 
   app.get("/api/health", (_req, res) => {
     res.json({ status: "ok", service: "hustleboard-api", time: new Date().toISOString() });
@@ -133,10 +128,12 @@ export function createApp() {
   });
 
   app.get("/api/listings", (req, res) => {
-    const { search = "", category = "", sort = "new" } = req.query;
+    const { search = "", category = "", sort = "new", maxPrice = "" } = req.query;
     const q = String(search).toLowerCase();
+    const cap = Number(maxPrice) > 0 ? Number(maxPrice) : null;
     let result = listings.filter((l) => {
       if (category && l.category !== category) return false;
+      if (cap && l.price > cap) return false;
       if (q && !`${l.title} ${l.description} ${l.seller} ${l.category}`.toLowerCase().includes(q)) return false;
       return true;
     });
@@ -147,60 +144,106 @@ export function createApp() {
   });
 
   app.post("/api/listings", (req, res) => {
-    const { title, category, price, description, seller, whatsapp, location = "" } = req.body ?? {};
-    if (!title?.trim() || !description?.trim() || !seller?.trim()) {
-      return res.status(400).json({ error: "title, description and seller are required" });
-    }
-    if (title.trim().length > 90 || description.trim().length > 400) {
-      return res.status(400).json({ error: "title must be 90 characters or less, description 400 or less" });
-    }
-    if (!CATEGORIES.includes(category)) {
-      return res.status(400).json({ error: `category must be one of: ${CATEGORIES.join(", ")}` });
-    }
-    const priceNumber = Number(price);
-    if (!Number.isInteger(priceNumber) || priceNumber <= 0 || priceNumber > 10_000_000) {
-      return res.status(400).json({ error: "price must be a whole naira amount above 0" });
-    }
-    const phone = normalizePhone(whatsapp);
-    if (!phone) {
-      return res.status(400).json({ error: "whatsapp must be a valid Nigerian number, e.g. 0803 123 4567" });
-    }
+    const { value, error } = validateListingInput(req.body);
+    if (error) return res.status(400).json({ error });
+    const manageToken = newToken();
     const listing = {
       id: randomUUID(),
-      title: title.trim(),
-      category,
-      price: priceNumber,
-      description: description.trim(),
-      seller: seller.trim(),
-      whatsapp: phone,
-      location: String(location).trim(),
+      ...value,
+      location: value.location ?? "",
       interest: 0,
+      visitors: new Set(),
       reports: 0,
       reportDetails: [],
-      demo: false,
+      completedJobs: 0,
+      reviews: [],
+      manageTokenHash: hash(manageToken),
       createdAt: new Date().toISOString(),
     };
     listings = [listing, ...listings];
-    return res.status(201).json(publicListing(listing));
+    // The manage token is shown once. The seller's browser keeps it;
+    // it is the private edit link for this gig.
+    return res.status(201).json({ ...publicListing(listing), manageToken });
+  });
+
+  app.patch("/api/listings/:id", (req, res) => {
+    const listing = listings.find((l) => l.id === req.params.id);
+    if (!listing) return res.status(404).json({ error: "listing not found" });
+    if (!ownsListing(req, listing) && !isAdmin(req)) {
+      return res.status(401).json({ error: "manage token required" });
+    }
+    const { value, error } = validateListingInput(req.body, true);
+    if (error) return res.status(400).json({ error });
+    Object.assign(listing, value);
+    return res.json(publicListing(listing));
   });
 
   app.get("/api/listings/:id/contact", (req, res) => {
     const listing = listings.find((l) => l.id === req.params.id);
     if (!listing) return res.status(404).json({ error: "listing not found" });
-    listing.interest += 1;
-    if (listing.demo || !listing.whatsapp) {
-      return res.json({
-        demo: true,
-        message: "This is a demo listing, so there is no seller to chat with yet. Post your own gig and students will reach you here.",
-        interest: listing.interest,
-      });
+    const visitor = String(req.get("x-visitor-id") ?? "").slice(0, 80);
+    if (visitor && !listing.visitors.has(visitor)) {
+      listing.visitors.add(visitor);
+      listing.interest += 1;
+    } else if (!visitor) {
+      listing.interest += 1;
     }
     const text = encodeURIComponent(`Hi ${listing.seller}, I saw your HustleBoard listing: "${listing.title}". Is it available?`);
     return res.json({
-      demo: false,
       whatsappUrl: `https://wa.me/${listing.whatsapp}?text=${text}`,
       interest: listing.interest,
     });
+  });
+
+  // Handshake: buyer creates a code, seller confirms it, buyer reviews.
+  app.post("/api/listings/:id/handshake", (req, res) => {
+    const listing = listings.find((l) => l.id === req.params.id);
+    if (!listing) return res.status(404).json({ error: "listing not found" });
+    let code;
+    do {
+      code = String(Math.floor(1000 + Math.random() * 9000));
+    } while (handshakes.has(code));
+    handshakes.set(code, { listingId: listing.id, status: "pending", createdAt: Date.now() });
+    return res.status(201).json({ code, status: "pending" });
+  });
+
+  app.get("/api/handshake/:code", (req, res) => {
+    const entry = handshakes.get(req.params.code);
+    if (!entry) return res.status(404).json({ error: "code not found" });
+    return res.json({ status: entry.status, listingId: entry.listingId });
+  });
+
+  app.post("/api/listings/:id/handshake/confirm", (req, res) => {
+    const listing = listings.find((l) => l.id === req.params.id);
+    if (!listing) return res.status(404).json({ error: "listing not found" });
+    const entry = handshakes.get(String(req.body?.code ?? ""));
+    if (!entry || entry.listingId !== listing.id) {
+      return res.status(400).json({ error: "that code does not match this gig" });
+    }
+    if (entry.status !== "pending") {
+      return res.status(400).json({ error: "that code was already used" });
+    }
+    entry.status = "confirmed";
+    listing.completedJobs += 1;
+    return res.json({ confirmed: true, completedJobs: listing.completedJobs });
+  });
+
+  app.post("/api/listings/:id/reviews", (req, res) => {
+    const listing = listings.find((l) => l.id === req.params.id);
+    if (!listing) return res.status(404).json({ error: "listing not found" });
+    const entry = handshakes.get(String(req.body?.code ?? ""));
+    if (!entry || entry.listingId !== listing.id || entry.status !== "confirmed") {
+      return res.status(403).json({ error: "only a buyer with a confirmed handshake can review" });
+    }
+    const rating = Number(req.body?.rating);
+    const text = String(req.body?.text ?? "").trim();
+    if (!Number.isInteger(rating) || rating < 1 || rating > 5) {
+      return res.status(400).json({ error: "rating must be 1 to 5" });
+    }
+    if (text.length > 280) return res.status(400).json({ error: "review must be 280 characters or less" });
+    entry.status = "reviewed";
+    listing.reviews.unshift({ rating, text, at: new Date().toISOString() });
+    return res.status(201).json(publicListing(listing));
   });
 
   app.post("/api/listings/:id/report", (req, res) => {
@@ -211,20 +254,12 @@ export function createApp() {
       return res.status(400).json({ error: "reason must be between 3 and 300 characters" });
     }
     listing.reports += 1;
-    listing.reportDetails.push({
-      reason: reason || "No details given",
-      at: new Date().toISOString(),
-    });
+    listing.reportDetails.push({ reason: reason || "No details given", at: new Date().toISOString() });
     return res.json({ reported: true, reports: listing.reports });
   });
 
-  // Admin only: see what each report actually says, so the offense is clear
-  // before deciding whether to remove a listing.
   app.get("/api/admin/reports", (req, res) => {
-    const adminKey = process.env.ADMIN_KEY;
-    if (!adminKey || req.get("x-admin-key") !== adminKey) {
-      return res.status(401).json({ error: "admin key required" });
-    }
+    if (!isAdmin(req)) return res.status(401).json({ error: "admin key required" });
     const reported = listings
       .filter((l) => l.reports > 0)
       .map((l) => ({
@@ -235,15 +270,84 @@ export function createApp() {
   });
 
   app.delete("/api/listings/:id", (req, res) => {
-    const adminKey = process.env.ADMIN_KEY;
-    if (!adminKey || req.get("x-admin-key") !== adminKey) {
-      return res.status(401).json({ error: "admin key required" });
+    const listing = listings.find((l) => l.id === req.params.id);
+    if (!listing) return res.status(404).json({ error: "listing not found" });
+    if (!ownsListing(req, listing) && !isAdmin(req)) {
+      return res.status(401).json({ error: "manage token or admin key required" });
     }
-    const before = listings.length;
-    listings = listings.filter((l) => l.id !== req.params.id);
-    if (listings.length === before) {
-      return res.status(404).json({ error: "listing not found" });
+    listings = listings.filter((l) => l.id !== listing.id);
+    return res.status(204).send();
+  });
+
+  // "I need..." board: buyers post a need with a budget and deadline,
+  // sellers tap to chat. Urgent means the deadline is within 24 hours.
+  app.get("/api/requests", (_req, res) => {
+    const now = Date.now();
+    const live = requests
+      .filter((r) => new Date(r.deadline).getTime() > now)
+      .sort((a, b) => a.deadline.localeCompare(b.deadline));
+    res.json({ count: live.length, requests: live.map(publicRequest) });
+  });
+
+  app.post("/api/requests", (req, res) => {
+    const { title, category, budget, buyer, whatsapp, hours = 48 } = req.body ?? {};
+    if (!title?.trim() || title.trim().length > 90) {
+      return res.status(400).json({ error: "title is required, 90 characters or less" });
     }
+    if (!buyer?.trim()) return res.status(400).json({ error: "your name is required" });
+    if (!CATEGORIES.includes(category)) {
+      return res.status(400).json({ error: `category must be one of: ${CATEGORIES.join(", ")}` });
+    }
+    const budgetNumber = Number(budget);
+    if (!Number.isInteger(budgetNumber) || budgetNumber <= 0 || budgetNumber > 10_000_000) {
+      return res.status(400).json({ error: "budget must be a whole naira amount above 0" });
+    }
+    const phone = normalizePhone(whatsapp);
+    if (!phone) return res.status(400).json({ error: "whatsapp must be a valid Nigerian number" });
+    const hoursNumber = Math.min(24 * 14, Math.max(1, Number(hours) || 48));
+    const manageToken = newToken();
+    const request = {
+      id: randomUUID(),
+      title: title.trim(),
+      category,
+      budget: budgetNumber,
+      buyer: buyer.trim(),
+      whatsapp: phone,
+      deadline: new Date(Date.now() + hoursNumber * 3600_000).toISOString(),
+      responses: 0,
+      visitors: new Set(),
+      manageTokenHash: hash(manageToken),
+      createdAt: new Date().toISOString(),
+    };
+    requests = [request, ...requests];
+    return res.status(201).json({ ...publicRequest(request), manageToken });
+  });
+
+  app.get("/api/requests/:id/contact", (req, res) => {
+    const request = requests.find((r) => r.id === req.params.id);
+    if (!request) return res.status(404).json({ error: "request not found" });
+    const visitor = String(req.get("x-visitor-id") ?? "").slice(0, 80);
+    if (visitor && !request.visitors.has(visitor)) {
+      request.visitors.add(visitor);
+      request.responses += 1;
+    } else if (!visitor) {
+      request.responses += 1;
+    }
+    const text = encodeURIComponent(`Hi ${request.buyer}, I saw your HustleBoard request: "${request.title}". I can do it.`);
+    return res.json({
+      whatsappUrl: `https://wa.me/${request.whatsapp}?text=${text}`,
+      responses: request.responses,
+    });
+  });
+
+  app.delete("/api/requests/:id", (req, res) => {
+    const request = requests.find((r) => r.id === req.params.id);
+    if (!request) return res.status(404).json({ error: "request not found" });
+    const token = req.get("x-manage-token");
+    if (!((token && request.manageTokenHash === hash(token)) || isAdmin(req))) {
+      return res.status(401).json({ error: "manage token or admin key required" });
+    }
+    requests = requests.filter((r) => r.id !== request.id);
     return res.status(204).send();
   });
 

@@ -39,7 +39,6 @@ test("CORS does not allow any other origin", async () => {
 test("listings never expose phone numbers", async () => {
   const res = await fetch(`${base}/api/listings`);
   const { listings } = await res.json();
-  assert.ok(listings.length > 0);
   for (const listing of listings) {
     assert.equal("whatsapp" in listing, false);
     assert.equal("reports" in listing, false);
@@ -65,11 +64,22 @@ test("post a gig, reveal contact, report, admin delete", async () => {
   const listing = await created.json();
   assert.equal("whatsapp" in listing, false);
 
-  const contact = await fetch(`${base}/api/listings/${listing.id}/contact`);
+  const contact = await fetch(`${base}/api/listings/${listing.id}/contact`, {
+    headers: { "x-visitor-id": "visitor-a" },
+  });
   const contactBody = await contact.json();
-  assert.equal(contactBody.demo, false);
   assert.ok(contactBody.whatsappUrl.startsWith("https://wa.me/2348031234567"));
   assert.equal(contactBody.interest, 1);
+
+  // Same visitor again: interest must not double count.
+  const again = await fetch(`${base}/api/listings/${listing.id}/contact`, {
+    headers: { "x-visitor-id": "visitor-a" },
+  });
+  assert.equal((await again.json()).interest, 1);
+  const other = await fetch(`${base}/api/listings/${listing.id}/contact`, {
+    headers: { "x-visitor-id": "visitor-b" },
+  });
+  assert.equal((await other.json()).interest, 2);
 
   const reported = await fetch(`${base}/api/listings/${listing.id}/report`, {
     method: "POST",
@@ -105,13 +115,100 @@ test("post a gig, reveal contact, report, admin delete", async () => {
   assert.equal(deleted.status, 204);
 });
 
-test("demo listing contact explains itself", async () => {
-  const { listings } = await (await fetch(`${base}/api/listings`)).json();
-  const demo = listings.find((l) => l.demo);
-  const res = await fetch(`${base}/api/listings/${demo.id}/contact`);
-  const body = await res.json();
-  assert.equal(body.demo, true);
-  assert.equal(body.whatsappUrl, undefined);
+test("seller manages own gig with private token, handshake unlocks review", async () => {
+  const created = await fetch(`${base}/api/listings`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      title: "Braids by Tola", category: "Hair & Beauty", price: 7000,
+      description: "Neat braids, hostel service.", seller: "Tola",
+      whatsapp: "0803 555 0101", location: "Female hostel",
+    }),
+  });
+  const listing = await created.json();
+  assert.ok(listing.manageToken);
+
+  const editDenied = await fetch(`${base}/api/listings/${listing.id}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ price: 1 }),
+  });
+  assert.equal(editDenied.status, 401);
+
+  const edited = await fetch(`${base}/api/listings/${listing.id}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json", "x-manage-token": listing.manageToken },
+    body: JSON.stringify({ price: 6500 }),
+  });
+  assert.equal((await edited.json()).price, 6500);
+
+  // Review before handshake is refused.
+  const earlyReview = await fetch(`${base}/api/listings/${listing.id}/reviews`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ code: "0000", rating: 5, text: "Great" }),
+  });
+  assert.equal(earlyReview.status, 403);
+
+  const hs = await fetch(`${base}/api/listings/${listing.id}/handshake`, { method: "POST" });
+  const { code } = await hs.json();
+  assert.match(code, /^\d{4}$/);
+
+  const wrong = await fetch(`${base}/api/listings/${listing.id}/handshake/confirm`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ code: "0000" === code ? "1111" : "0000" }),
+  });
+  assert.equal(wrong.status, 400);
+
+  const confirmed = await fetch(`${base}/api/listings/${listing.id}/handshake/confirm`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ code }),
+  });
+  assert.equal((await confirmed.json()).completedJobs, 1);
+
+  const reviewed = await fetch(`${base}/api/listings/${listing.id}/reviews`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ code, rating: 5, text: "Neat work, finished early" }),
+  });
+  const reviewedBody = await reviewed.json();
+  assert.equal(reviewedBody.rating, 5);
+  assert.equal(reviewedBody.reviewCount, 1);
+  assert.equal(reviewedBody.completedJobs, 1);
+});
+
+test("I-need requests: post, contact once per visitor, delete with token", async () => {
+  const created = await fetch(`${base}/api/requests`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      title: "Need braids by Friday", category: "Hair & Beauty",
+      budget: 7000, buyer: "Ada", whatsapp: "0803 555 0202", hours: 20,
+    }),
+  });
+  assert.equal(created.status, 201);
+  const request = await created.json();
+  assert.equal("whatsapp" in request, false);
+
+  const list = await (await fetch(`${base}/api/requests`)).json();
+  assert.ok(list.requests.some((r) => r.id === request.id));
+
+  const contact = await fetch(`${base}/api/requests/${request.id}/contact`, {
+    headers: { "x-visitor-id": "seller-a" },
+  });
+  assert.equal((await contact.json()).responses, 1);
+  const again = await fetch(`${base}/api/requests/${request.id}/contact`, {
+    headers: { "x-visitor-id": "seller-a" },
+  });
+  assert.equal((await again.json()).responses, 1);
+
+  const deleted = await fetch(`${base}/api/requests/${request.id}`, {
+    method: "DELETE",
+    headers: { "x-manage-token": request.manageToken },
+  });
+  assert.equal(deleted.status, 204);
 });
 
 test("rejects invalid input", async () => {
