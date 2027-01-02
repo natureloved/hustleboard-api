@@ -260,7 +260,7 @@ CORS allows only the frontend origin.</p>
 </body></html>`);
   });
 
-  app.get("/api/health", (_req, res) => {
+  app.get(["/health", "/api/health"], (_req, res) => {
     res.json({ status: "ok", service: "hustleboard-api", time: new Date().toISOString() });
   });
 
